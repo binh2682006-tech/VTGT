@@ -5,8 +5,8 @@ __pycache__/
 *.egg-info/
 .env
 *.pdf
-runs/
-data/
+/runs/
+/data/
 .superpowers/
 *.sqlite
 *.sqlite-wal
