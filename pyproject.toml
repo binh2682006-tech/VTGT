@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vtgt"
+version = "0.1.0"
+description = "VTGT: LLM-powered visual triplet-based graph transformation for scene-graph image retrieval (Jeong et al., ESWA 2025) with a 3-key Groq VLM pool"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1",
+    "torchvision>=0.16",
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+    "httpx>=0.25",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+pretrained = [
+    "transformers>=4.43",
+    "sentence-transformers>=2.7",
+    "accelerate>=0.30",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+vtgt = "vtgt.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"

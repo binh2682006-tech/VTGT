@@ -1,0 +1,48 @@
+# Full VTGT reproduction defaults (Jeong et al., ESWA 2025, Sec 5.1 / 5.3).
+# Values marked "builder" are not pinned by the paper.
+
+# Scene graph limits (paper Sec 5.1)
+max_objects: 36
+max_triplets: 25
+
+# Encoders / graph network
+d_local: 128            # builder
+d_global_proj: 128      # builder
+gat_hidden_dim: 128     # paper Sec 5.3
+gat_out_dim: 64         # paper Sec 5.3
+num_heads: 4            # builder
+link_ratio_pct: 20.0    # paper Sec 5.3 (k = 20)
+
+# Ablation switches (paper Sec 5.4.3)
+use_graph_transform: true     # false -> VTGT w/o trans (Table 3)
+local_encoder_type: gru       # gru | avg | mlp (Table 4)
+feature_mode: full            # full | local_only | global_only (Table 5)
+pooling_type: attention       # attention | max | avg | bbox (Table 6)
+directed_scene_graph: false   # only used when use_graph_transform = false
+
+# Training (paper Sec 4.3 / 5.3)
+extreme_s: 20
+margin_lambda: 0.2      # builder
+lr: 0.001
+weight_decay: 0.005
+max_epochs: 100
+patience: 10
+batch_size: 64          # builder
+seed: 42
+
+# Evaluation (paper Sec 5.3)
+stage1_top_m: 100
+relevance_threshold: 0.5
+eval_ks: [5, 10, 20, 30, 40, 50]
+gallery_scope: test     # test | all
+
+# Groq VLM (3-key pool)
+groq_model: meta-llama/llama-4-scout-17b-16e-instruct
+max_image_side: 768
+jpeg_quality: 85
+groq_concurrency: 6
+groq_max_attempts: 2
+
+# Pretrained backbones
+blip2_model_id: Salesforce/blip2-itm-vit-g
+sentence_model_id: sentence-transformers/all-mpnet-base-v2

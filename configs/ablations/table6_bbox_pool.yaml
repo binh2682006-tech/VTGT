@@ -1,0 +1,2 @@
+﻿# Table 6: pooling variants (max | avg | bbox)
+pooling_type: bbox
