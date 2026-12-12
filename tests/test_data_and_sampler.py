@@ -58,6 +58,15 @@ def test_extreme_sampler_never_returns_anchor_on_tiny_sets():
     assert pos.tolist() == [1, 0] and neg.tolist() == [1, 0]
 
 
+def test_extreme_sampler_chunked_matches_exact_neighbors():
+    torch.manual_seed(123)
+    embs = torch.randn(15, 8)
+    s_full = ExtremeTripletSampler(embs, s=3, seed=5, chunk_size=100)
+    s_chunk = ExtremeTripletSampler(embs, s=3, seed=5, chunk_size=4)
+    assert torch.equal(s_full.top_idx, s_chunk.top_idx)
+    assert torch.equal(s_full.bottom_idx, s_chunk.bottom_idx)
+
+
 def test_merge_vg_and_coco_filters_captions_and_splits_7_2_1(tmp_path: Path):
     img_root = tmp_path / "VG_100K"
     img_root.mkdir()

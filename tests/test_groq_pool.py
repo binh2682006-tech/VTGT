@@ -138,3 +138,26 @@ def test_update_headers_prefers_key_with_more_remaining_tokens():
     pool.update_headers(1, {"x-ratelimit-remaining-tokens": "9000", "x-ratelimit-remaining-requests": "5"})
     pool.update_headers(2, {"x-ratelimit-remaining-tokens": "500", "x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "7.5s"})
     assert pool.pick_key_id() == 1
+
+
+@pytest.mark.asyncio
+async def test_transient_http_error_is_not_cached_as_fallback(tmp_path: Path):
+    img = tmp_path / "net.jpg"
+    Image.new("RGB", (32, 32)).save(img)
+    sg = _two_duplicate_label_sg()
+    db = tmp_path / "cache.sqlite"
+    mode = {"ok": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not mode["ok"]:
+            return httpx.Response(503, json={"error": {"message": "service unavailable"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"contexts": {"0": "Real 0.", "1": "Real 1."}})}}]})
+
+    ext = GroqTripletContextExtractor(GroqKeyPool(["k"]), GroqContextCache(db), max_attempts=1, transport=httpx.MockTransport(handler))
+    fb = await ext.extract_for_image(img, sg)
+    assert fb == ["In the image, man wearing shirt.", "In the image, man wearing shirt."]
+
+    mode["ok"] = True
+    recovered = await ext.extract_for_image(img, sg)
+    assert recovered == ["Real 0.", "Real 1."]
+

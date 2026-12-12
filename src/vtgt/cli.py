@@ -58,18 +58,24 @@ def _load_cfg(args: argparse.Namespace) -> VTGTConfig:
     return cfg.replace(**overrides) if overrides else cfg
 
 
-def _make_backbones(backbone_mode: str, cfg: VTGTConfig, device: str):
+def _make_resnet_extractor(backbone_mode: str, device: str) -> ResNetVisualExtractor:
     if backbone_mode == "dummy":
-        return (
-            ResNetVisualExtractor(device="cpu", backbone=DummyResNetBackbone()),
-            BLIP2LocalFeatureExtractor(DummyVisualTextBackbone(), cfg.max_objects, cfg.max_triplets),
-            SentenceLMEncoder(DummyTextLMBackbone()),
-        )
-    return (
-        ResNetVisualExtractor(device=device),
-        BLIP2LocalFeatureExtractor(HuggingFaceBlip2Backbone(cfg.blip2_model_id, device=device), cfg.max_objects, cfg.max_triplets),
-        SentenceLMEncoder(SentenceTransformerBackbone(cfg.sentence_model_id, device=device)),
+        return ResNetVisualExtractor(device="cpu", backbone=DummyResNetBackbone())
+    return ResNetVisualExtractor(device=device)
+
+
+def _make_local_extractor(backbone_mode: str, cfg: VTGTConfig, device: str) -> BLIP2LocalFeatureExtractor:
+    if backbone_mode == "dummy":
+        return BLIP2LocalFeatureExtractor(DummyVisualTextBackbone(), cfg.max_objects, cfg.max_triplets)
+    return BLIP2LocalFeatureExtractor(
+        HuggingFaceBlip2Backbone(cfg.blip2_model_id, device=device), cfg.max_objects, cfg.max_triplets
     )
+
+
+def _make_lm_encoder(backbone_mode: str, cfg: VTGTConfig, device: str) -> SentenceLMEncoder:
+    if backbone_mode == "dummy":
+        return SentenceLMEncoder(DummyTextLMBackbone())
+    return SentenceLMEncoder(SentenceTransformerBackbone(cfg.sentence_model_id, device=device))
 
 
 def _make_sgg(sgg_backend: str, args: argparse.Namespace, cfg: VTGTConfig):
@@ -136,9 +142,14 @@ def _cmd_extract_local(args: argparse.Namespace) -> int:
     records = load_manifest(work / "manifest.jsonl")
     store = FeatureStore(work / "features")
     sgg_name = args.sgg_backend or ("dummy" if args.backbone == "dummy" else "precomputed")
-    resnet_ext, local_ext, lm_ext = _make_backbones(args.backbone, cfg, args.device)
     sgg = _make_sgg(sgg_name, args, cfg)
 
+    ids = [r.image_id for r in records]
+    paths = [Path(r.image_path) for r in records]
+    captions = [r.captions for r in records]
+
+    # Sequential backbone execution to keep peak VRAM low on consumer GPUs
+    local_ext = _make_local_extractor(args.backbone, cfg, args.device)
     sg_dump: dict[str, dict] = {}
     for rec in records:
         sg = sgg.generate(rec.image_id, Path(rec.image_path))
@@ -146,25 +157,30 @@ def _cmd_extract_local(args: argparse.Namespace) -> int:
         if not store.has_bundle(rec.image_id) or args.overwrite:
             bundle = local_ext.extract_bundle(Path(rec.image_path), sg)
             store.save_bundle(bundle)
-
     (work / "scene_graphs.json").write_text(json.dumps(sg_dump, ensure_ascii=False), encoding="utf-8")
 
-    ids = [r.image_id for r in records]
-    paths = [Path(r.image_path) for r in records]
-    captions = [r.captions for r in records]
-    resnet_embs = resnet_ext.extract_paths(paths, batch_size=args.batch_size)
-    sbert_embs = lm_ext.encode_multi_captions(captions)
-    store.save_embeddings("resnet", ids, resnet_embs)
-    store.save_embeddings("sbert_captions", ids, sbert_embs)
-    # Also save BLIP-2 caption embeddings for extreme sampling (Sec 4.3); in dummy mode reuse LM embeddings
     blip_cap_embs = (
-        sbert_embs
+        None
         if args.backbone == "dummy"
         else SentenceLMEncoder(
             type("_BlipTextAdapter", (), {"encode": lambda self, texts: local_ext.backbone.encode_texts(texts)})()
         ).encode_multi_captions(captions)
     )
-    store.save_embeddings("blip2_captions", ids, blip_cap_embs)
+    del local_ext
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    resnet_ext = _make_resnet_extractor(args.backbone, args.device)
+    resnet_embs = resnet_ext.extract_paths(paths, batch_size=args.batch_size)
+    store.save_embeddings("resnet", ids, resnet_embs)
+    del resnet_ext
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    lm_ext = _make_lm_encoder(args.backbone, cfg, args.device)
+    sbert_embs = lm_ext.encode_multi_captions(captions)
+    store.save_embeddings("sbert_captions", ids, sbert_embs)
+    store.save_embeddings("blip2_captions", ids, sbert_embs if blip_cap_embs is None else blip_cap_embs)
     print(f"Extracted local, ResNet, and caption features for {len(records)} images -> {work / 'features'}")
     return 0
 
@@ -184,7 +200,7 @@ def _cmd_extract_global(args: argparse.Namespace) -> int:
         pool, cache, model=cfg.groq_model, max_image_side=cfg.max_image_side,
         jpeg_quality=cfg.jpeg_quality, max_attempts=cfg.groq_max_attempts,
     )
-    _, _, lm_ext = _make_backbones(args.backbone, cfg, args.device)
+    lm_ext = _make_lm_encoder(args.backbone, cfg, args.device)
 
     items = [
         (Path(r.image_path), SceneGraphRecord.from_dict(sg_raw[r.image_id], image_id=r.image_id))
@@ -273,15 +289,18 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 def _build_search_engine(args: argparse.Namespace) -> VTGTSearchEngine:
     model, cfg = load_vtgt_checkpoint(Path(args.checkpoint), device=args.device)
     sgg_name = args.sgg_backend or ("dummy" if args.backbone == "dummy" else "groq")
-    resnet_ext, local_ext, lm_ext = _make_backbones(args.backbone, cfg, args.device)
+    resnet_ext = _make_resnet_extractor(args.backbone, args.device)
+    local_ext = _make_local_extractor(args.backbone, cfg, args.device)
     sgg = _make_sgg(sgg_name, args, cfg)
 
     vlm = None
+    lm_ext = None
     if cfg.use_graph_transform and cfg.feature_mode in {"full", "global_only"}:
         load_dotenv()
         pool = GroqKeyPool(cfg.resolve_groq_api_keys())
         cache = GroqContextCache(Path(args.index_path).with_suffix(".groq_cache.sqlite"))
         vlm = GroqTripletContextExtractor(pool, cache, model=cfg.groq_model)
+        lm_ext = _make_lm_encoder(args.backbone, cfg, args.device)
     return VTGTSearchEngine(model, resnet_ext, sgg, local_ext, global_extractor=vlm, lm_encoder=lm_ext, device=args.device)
 
 

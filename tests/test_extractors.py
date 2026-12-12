@@ -102,3 +102,54 @@ def test_resnet_extractor_and_dummy_backends(tmp_path: Path):
     b = BLIP2LocalFeatureExtractor(DummyVisualTextBackbone()).extract_bundle(p1, sg)
     assert b.obj_features.shape[1] == 32 and b.rel_features.shape[1] == 16
     assert SentenceLMEncoder(DummyTextLMBackbone()).encode_triplet_contexts(["hello world"]).shape == (1, 24)
+
+
+def test_hf_blip2_backbone_uses_embeddings_qformer_and_batches_chunks():
+    from vtgt.extractors.blip2_local import HuggingFaceBlip2Backbone
+
+    seen_text_batches: list[int] = []
+    seen_img_batches: list[int] = []
+
+    class FakeProcessor:
+        def __call__(self, images=None, text=None, return_tensors="pt", padding=True, truncation=True):
+            if images is not None:
+                return {"pixel_values": torch.ones(len(images), 3, 8, 8)}
+            return {
+                "input_ids": torch.ones(len(text), 4, dtype=torch.long),
+                "attention_mask": torch.ones(len(text), 4, dtype=torch.long),
+            }
+
+    class FakeQFormer:
+        def __call__(self, *, query_embeds, query_length=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None):
+            if encoder_hidden_states is None:
+                assert query_length == 0
+                seen_text_batches.append(query_embeds.shape[0])
+            else:
+                seen_img_batches.append(query_embeds.shape[0])
+            return (query_embeds,)
+
+    class FakeBlip2(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.query_tokens = nn.Parameter(torch.ones(1, 2, 8))
+            self.vision_model = lambda pixel_values: (torch.ones(pixel_values.shape[0], 4, 8),)
+            self.embeddings = lambda input_ids: torch.ones(input_ids.shape[0], input_ids.shape[1], 8)
+            self.qformer = FakeQFormer()
+            self.vision_projection = nn.Linear(8, 6)
+            self.text_projection = nn.Linear(8, 6)
+
+    bb = HuggingFaceBlip2Backbone.__new__(HuggingFaceBlip2Backbone)
+    bb.device = torch.device("cpu")
+    bb.dtype = torch.float32
+    bb.batch_size = 2
+    bb.processor = FakeProcessor()
+    bb.model = FakeBlip2().eval()
+
+    assert bb.encode_texts([]).shape == (0, 0)
+    assert bb.encode_images([]).shape == (0, 0)
+    t_out = bb.encode_texts(["a", "b", "c", "d", "e"])
+    assert t_out.shape == (5, 6) and seen_text_batches == [2, 2, 1]
+    imgs = [Image.new("RGB", (8, 8)) for _ in range(5)]
+    i_out = bb.encode_images(imgs)
+    assert i_out.shape == (5, 6) and seen_img_batches == [2, 2, 1]
+

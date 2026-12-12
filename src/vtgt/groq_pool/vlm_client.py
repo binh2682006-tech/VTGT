@@ -145,11 +145,11 @@ class GroqTripletContextExtractor:
                 except Exception:
                     continue
             if contexts is None:
-                contexts = [
+                # Transient HTTP/network/auth failure: return template fallback WITHOUT poisoning SQLite cache
+                return [
                     fallback_triplet_text(sg.objects[t.subject_idx].label, t.relation, sg.objects[t.object_idx].label)
                     for t in sg.triplets
                 ]
-                had_fallback = True
             self.cache.put(ck, sg.image_id, contexts, is_fallback=had_fallback)
             return contexts
         finally:

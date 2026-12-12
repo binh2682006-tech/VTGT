@@ -19,10 +19,11 @@ class VisualTextBackbone(Protocol):
 class HuggingFaceBlip2Backbone:
     """Wraps `Salesforce/blip2-itm-vit-g` (`Blip2ForImageTextRetrieval`) without loading an OPT LLM."""
 
-    def __init__(self, model_id: str = "Salesforce/blip2-itm-vit-g", device: str = "cpu"):
+    def __init__(self, model_id: str = "Salesforce/blip2-itm-vit-g", device: str = "cpu", batch_size: int = 32):
         from transformers import AutoProcessor, Blip2ForImageTextRetrieval
 
         self.device = torch.device(device)
+        self.batch_size = max(1, int(batch_size))
         dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.processor = AutoProcessor.from_pretrained(model_id)
         self.model = Blip2ForImageTextRetrieval.from_pretrained(model_id, torch_dtype=dtype).to(self.device)
@@ -31,25 +32,46 @@ class HuggingFaceBlip2Backbone:
 
     @torch.no_grad()
     def encode_images(self, pil_images: list[Image.Image]) -> torch.Tensor:
-        inputs = self.processor(images=pil_images, return_tensors="pt").to(self.device)
-        if self.dtype == torch.float16 and "pixel_values" in inputs:
-            inputs["pixel_values"] = inputs["pixel_values"].to(self.dtype)
-        vision_out = self.model.vision_model(pixel_values=inputs["pixel_values"])
-        image_embeds = vision_out[0]
-        image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long, device=self.device)
-        query_tokens = self.model.query_tokens.expand(image_embeds.shape[0], -1, -1)
-        q_out = self.model.qformer(
-            query_embeds=query_tokens, encoder_hidden_states=image_embeds, encoder_attention_mask=image_atts
-        )
-        proj = F.normalize(self.model.vision_projection(q_out[0]), dim=-1)
-        return F.normalize(proj.mean(dim=1).float(), dim=-1).cpu()
+        if not pil_images:
+            return torch.empty(0, 0)
+        chunks: list[torch.Tensor] = []
+        bs = max(1, int(getattr(self, "batch_size", 32)))
+        for start in range(0, len(pil_images), bs):
+            batch = pil_images[start : start + bs]
+            raw_inputs = self.processor(images=batch, return_tensors="pt")
+            inputs = {k: v.to(self.device) if hasattr(v, "to") else v for k, v in raw_inputs.items()}
+            if self.dtype == torch.float16 and "pixel_values" in inputs:
+                inputs["pixel_values"] = inputs["pixel_values"].to(self.dtype)
+            vision_out = self.model.vision_model(pixel_values=inputs["pixel_values"])
+            image_embeds = vision_out[0]
+            image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long, device=self.device)
+            query_tokens = self.model.query_tokens.expand(image_embeds.shape[0], -1, -1)
+            q_out = self.model.qformer(
+                query_embeds=query_tokens, encoder_hidden_states=image_embeds, encoder_attention_mask=image_atts
+            )
+            proj = F.normalize(self.model.vision_projection(q_out[0]), dim=-1)
+            chunks.append(F.normalize(proj.mean(dim=1).float(), dim=-1).cpu())
+        return torch.cat(chunks, dim=0)
 
     @torch.no_grad()
     def encode_texts(self, texts: list[str]) -> torch.Tensor:
-        inputs = self.processor(text=texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
-        q_out = self.model.qformer(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"])
-        cls_feat = self.model.text_projection(q_out[0][:, 0, :])
-        return F.normalize(cls_feat.float(), dim=-1).cpu()
+        if not texts:
+            return torch.empty(0, 0)
+        chunks: list[torch.Tensor] = []
+        bs = max(1, int(getattr(self, "batch_size", 32)))
+        for start in range(0, len(texts), bs):
+            batch = texts[start : start + bs]
+            raw_inputs = self.processor(text=batch, return_tensors="pt", padding=True, truncation=True)
+            inputs = {k: v.to(self.device) if hasattr(v, "to") else v for k, v in raw_inputs.items()}
+            text_embeds = self.model.embeddings(input_ids=inputs["input_ids"])
+            q_out = self.model.qformer(
+                query_embeds=text_embeds,
+                query_length=0,
+                attention_mask=inputs["attention_mask"],
+            )
+            cls_feat = self.model.text_projection(q_out[0][:, 0, :])
+            chunks.append(F.normalize(cls_feat.float(), dim=-1).cpu())
+        return torch.cat(chunks, dim=0)
 
 
 class BLIP2LocalFeatureExtractor:

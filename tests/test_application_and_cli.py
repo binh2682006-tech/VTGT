@@ -30,3 +30,23 @@ def test_end_to_end_cli_demo_train_eval_index_and_search(tmp_path: Path, capsys)
     ]) == 0
     captured = capsys.readouterr().out
     assert "Top Triplets" in captured or "score" in captured.lower()
+
+
+def test_cli_builds_only_needed_backbones_for_search_and_extract_global(tmp_path: Path, monkeypatch):
+    import vtgt.cli as cli_mod
+
+    work = tmp_path / "iso"
+    assert cli_main(["create-demo-dataset", "--output-dir", str(work), "--num-images", "12"]) == 0
+    assert cli_main(["extract-local", "--work-dir", str(work), "--backbone", "dummy"]) == 0
+    assert cli_main(["train", "--work-dir", str(work), "--feature-mode", "local_only", "--epochs", "2", "--batch-size", "4"]) == 0
+
+    def _forbid(*args, **kwargs):
+        raise AssertionError("Unused heavy backbone was loaded!")
+
+    monkeypatch.setattr(cli_mod, "_make_lm_encoder", _forbid)
+    idx_path = work / "idx.pt"
+    assert cli_main([
+        "index", "--image-dir", str(work / "images"), "--checkpoint", str(work / "checkpoints" / "best_vtgt.pt"),
+        "--index-path", str(idx_path), "--backbone", "dummy",
+    ]) == 0
+

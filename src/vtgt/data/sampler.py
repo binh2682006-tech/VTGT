@@ -12,19 +12,27 @@ class ExtremeTripletSampler:
     `s` is clamped to s_eff = max(1, min(s, (N - 1) // 2)) so tiny sets still work.
     """
 
-    def __init__(self, caption_embeddings: torch.Tensor, s: int = 20, seed: int = 42):
+    def __init__(self, caption_embeddings: torch.Tensor, s: int = 20, seed: int = 42, chunk_size: int = 1024):
         n = int(caption_embeddings.shape[0])
         if n < 2:
             raise ValueError("ExtremeTripletSampler needs at least 2 items")
         self.n = n
         self.s_eff = max(1, min(int(s), (n - 1) // 2))
-        emb = F.normalize(caption_embeddings.float(), p=2, dim=-1)
-        sim = emb @ emb.T
-        eye = torch.eye(n, dtype=torch.bool)
-        top = sim.masked_fill(eye, float("-inf")).topk(self.s_eff, dim=-1).indices
-        bottom = sim.masked_fill(eye, float("inf")).topk(self.s_eff, dim=-1, largest=False).indices
-        self.top_idx = top          # [N, s_eff]
-        self.bottom_idx = bottom    # [N, s_eff]
+        emb = F.normalize(caption_embeddings.float().cpu(), p=2, dim=-1)
+        top_idx = torch.empty((n, self.s_eff), dtype=torch.long)
+        bottom_idx = torch.empty((n, self.s_eff), dtype=torch.long)
+        step = max(1, int(chunk_size))
+        for start in range(0, n, step):
+            end = min(n, start + step)
+            chunk_sim = emb[start:end] @ emb.T  # [chunk, N]
+            rows = torch.arange(end - start)
+            cols = torch.arange(start, end)
+            chunk_sim[rows, cols] = float("-inf")
+            top_idx[start:end] = chunk_sim.topk(self.s_eff, dim=-1, largest=True).indices
+            chunk_sim[rows, cols] = float("inf")
+            bottom_idx[start:end] = chunk_sim.topk(self.s_eff, dim=-1, largest=False).indices
+        self.top_idx = top_idx          # [N, s_eff]
+        self.bottom_idx = bottom_idx    # [N, s_eff]
         self.generator = torch.Generator().manual_seed(int(seed))
 
     def reseed(self, seed: int) -> None:
