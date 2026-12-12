@@ -1,2 +1,2 @@
-﻿# Table 5: VTGT w/o global (no LLM context; zero Groq cost). Use global_only for VTGT w/o local.
+# Table 5: VTGT w/o global (no LLM context; zero Groq cost). Use global_only for VTGT w/o local.
 feature_mode: local_only

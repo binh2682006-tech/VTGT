@@ -82,7 +82,7 @@ class VTGTConfig:
 
     @classmethod
     def from_yaml(cls, path: Path, base: "VTGTConfig | None" = None) -> "VTGTConfig":
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8-sig") as fh:
             data = yaml.safe_load(fh) or {}
         return cls.from_dict(data, base=base)
 

@@ -1,2 +1,2 @@
-﻿# Table 4: local feature encoder variants (set to avg for VTGT_avg)
+# Table 4: local feature encoder variants (set to avg for VTGT_avg)
 local_encoder_type: mlp
